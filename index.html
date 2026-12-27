@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Walkie-talkie</title>
+<style>
+:root{--bg:#f2b705;--body:#1f2421;--lcd:#b9d3a8;--ink:#14180f;--tx:#e4572e}
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{margin:0;min-height:100vh;min-height:100dvh;background:var(--bg);display:grid;place-items:center;font-family:system-ui,sans-serif;padding:16px}
+main{width:min(340px,100%);background:var(--body);border-radius:36px 36px 56px 56px;padding:24px;color:#fff;text-align:center}
+#lcd{background:var(--lcd);color:var(--ink);border-radius:10px;padding:14px;font-weight:700}
+#count{font-weight:400;font-size:14px}
+#ptt{width:220px;height:220px;max-width:100%;border-radius:50%;border:12px solid #444b46;background:#59615b;color:#fff;font-size:24px;font-weight:700;margin:28px 0;touch-action:none;cursor:pointer}
+#ptt.on{background:var(--tx);transform:scale(.96)}
+#ptt:focus-visible,.small:focus-visible{outline:4px solid #fff}
+.small{width:100%;padding:12px;border:0;border-radius:10px;font-size:16px;cursor:pointer}
+body{background:radial-gradient(circle at 50% 0,#ffd23f,#d99a00)}
+main{width:min(360px,100%);border:2px solid #49514c;box-shadow:inset 0 2px 0 #59615b,0 20px 40px #0006;background:linear-gradient(160deg,#2c332f,#171b19)}
+.grille{height:26px;margin:0 60px 14px;background:repeating-linear-gradient(#0009 0 4px,transparent 4px 9px)}
+#lcd{box-shadow:inset 0 3px 8px #0006}
+.panel{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px;align-items:center}
+svg{width:100%;max-width:140px}
+#time{font-size:30px;font-weight:700;font-variant-numeric:tabular-nums}
+.panel button{padding:9px 12px;border:0;border-radius:8px;cursor:pointer}
+#ptt{width:180px;height:180px;margin:6px 0 16px;box-shadow:0 8px 0 #0008}
+#ptt.on{box-shadow:0 0 30px var(--tx)}
+label{display:block;text-align:left;font-size:14px;margin-bottom:14px}
+input[type=range]{width:100%;accent-color:#f2b705;height:32px}
+.roles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}
+.roles button{padding:12px;border:2px solid #59615b;border-radius:10px;background:none;color:#fff;font-size:16px;cursor:pointer}
+.roles button[aria-pressed=true]{background:#f2b705;border-color:#f2b705;color:#14180f;font-weight:700}
+.roles button:disabled{opacity:.4}
+#note{font-size:14px;min-height:20px;margin:8px 0 0}
+#hunt{width:100%;padding:18px;margin-bottom:16px;border:0;border-radius:14px;background:#2f6f8f;color:#fff;font-size:18px;font-weight:700;touch-action:none;cursor:pointer}
+#hunt.on{background:#4fc3f7;color:#000}
+#hunt[hidden]{display:none}
+#dist{background:#0f1211;border:2px solid #ff3b30;border-radius:12px;padding:10px;margin-bottom:14px;font-size:28px;font-weight:700}
+#dist small{display:block;font-size:13px;font-weight:400}
+#dist[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+  <div class="grille"></div>
+  <div id="lcd" aria-live="polite"><div id="status">Tap the button to join</div><div id="count">Turn your phone volume up</div></div>
+  <div class="roles"><button id="hunter" aria-pressed="true">Hunter</button><button id="target" aria-pressed="false">Target</button></div>
+  <p id="note" aria-live="polite">Choose your role</p>
+  <div id="dist" hidden></div>
+  <div class="panel">
+    <div><svg viewBox="-60 -60 120 120" role="img" aria-label="Compass">
+      <circle r="52" fill="#0f1211" stroke="#f2b705" stroke-width="3"/>
+      <g id="dial" fill="#fff" font-size="12" text-anchor="middle">
+        <text y="-34" fill="#ff6b45">N</text><text x="39" y="4">E</text><text y="43">S</text><text x="-39" y="4">W</text><g id="dots"></g>
+      </g>
+      <path d="M0-58L6-44H-6Z" fill="#fff"/><text id="deg" y="4" fill="#b9d3a8" font-size="13" text-anchor="middle">--</text>
+    </svg></div>
+    <div><div id="time">00:00</div><button id="go">Start</button> <button id="reset">Reset</button></div>
+  </div>
+  <button id="ptt">Join</button>
+  <button id="hunt" hidden>Hold to talk to hunters only</button>
+  <label>Volume <span id="vl">300%</span><input id="vol" type="range" min="0" max="500" value="300"></label>
+  <button class="small" id="share">Copy invite link</button>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let room=location.hash.slice(1);
+if(!/^[a-f0-9]{32}$/.test(room)){
+  room=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
+  history.replaceState(null,'','#'+room);
+}
+const LOBBY='wt-'+room;
+let role="hunter",since=0,heading=null,sent=0,timer={v:0,by:"",run:false,ms:0,at:0},level,ctx,out,mic,me,lobby,lobbyLink,talking=false,live=false,joined=false;
+const peers=new Map();
+
+function tone(f,start,len,vol=.5,type='square'){
+  const o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime+start;
+  o.type=type;o.frequency.value=f;g.gain.value=vol;
+  o.connect(g).connect(out);o.start(t);o.stop(t+len);
+}
+function noise(start,len){
+  const b=ctx.createBuffer(1,ctx.sampleRate*len,ctx.sampleRate),d=b.getChannelData(0);
+  for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*.35;
+  const s=ctx.createBufferSource(),f=ctx.createBiquadFilter();
+  s.buffer=b;f.type='bandpass';f.frequency.value=1800;
+  s.connect(f).connect(out);s.start(ctx.currentTime+start);
+}
+const startSound=()=>{noise(0,.12);tone(1800,.1,.05);tone(1800,.18,.05);tone(1800,.26,.09)};
+const endSound=()=>{tone(1200,0,.08);noise(.08,.18)};
+
+function show(){
+  const talker=[...peers.values()].find(p=>p.talking);
+  $('status').textContent=talking?'You are talking':talker?(talker.role==='target'?'Target is talking':talker.talking==='hunters'?'Hunters only: a hunter is talking':'A hunter is talking'):'Ready';
+  const n=[...peers.values()].filter(p=>p.data.open).length;
+  $('count').textContent=n?n+' other'+(n>1?'s':'')+' connected':'Waiting for others';
+}
+
+function play(p,stream){
+  const a=new Audio();a.srcObject=stream;a.muted=true;a.play().catch(()=>{});
+  const gain=ctx.createGain();gain.gain.value=1;
+  ctx.createMediaStreamSource(stream).connect(gain).connect(out);
+  p.audio=a;
+}
+function myMic(p){
+  p.mic=mic.clone();p.mic.getTracks().forEach(t=>t.enabled=false);return p.mic;
+}
+const allowed=p=>talking==='all'||(talking==='hunters'&&p.role==='hunter')?talking:false;
+function apply(){
+  peers.forEach(p=>{
+    const on=allowed(p);
+    if(p.mic)p.mic.getTracks().forEach(t=>t.enabled=!!on&&live);
+    if(p.data.open)p.data.send({talk:on});
+  });
+}
+function wire(data){
+  const id=data.peer;
+  const p=peers.get(id)||{};p.data=data;peers.set(id,p);
+  data.on('open',()=>{data.send({talk:allowed(p)});data.send(timerMsg());data.send({role,since});if(heading!==null)data.send({head:heading});show()});
+  data.on('data',m=>{
+    if('role' in m){
+      p.role=m.role;p.since=m.since;if(m.role!=='target')delete p.pos;
+      if(role==='target'&&m.role==='target'&&(m.since<since||(m.since===since&&data.peer<me.id))){
+        setRole('hunter');$('note').textContent='Someone is already the target. You are a hunter.';
+      }
+      drawRoles();drawDots();show();if(talking)apply();sendPos();showDist();return;
+    }
+    if('pos' in m){p.pos=m.pos;p.seen=Date.now();showDist();return}
+    if('head' in m){p.head=m.head;drawDots();return}
+    if('v' in m){
+      if(m.v>timer.v||(m.v===timer.v&&m.by>timer.by)){timer={v:m.v,by:m.by,run:m.run,ms:m.ms,at:Date.now()};tick()}
+      return;
+    }
+    const on=m.talk;
+    if(p.talking===on)return;
+    if(on)startSound();else if(p.talking)endSound();
+    p.talking=on;show();
+  });
+  data.on('close',()=>{p.call&&p.call.close();p.mic&&p.mic.getTracks().forEach(t=>t.stop());peers.delete(id);drawRoles();drawDots();show()});
+  return p;
+}
+function connect(id){
+  if(id===me.id||peers.has(id))return;
+  const p=wire(me.connect(id,{reliable:true}));
+  p.call=me.call(id,myMic(p));
+  p.call.on('stream',s=>{if(!p.audio)play(p,s)});
+}
+
+function findLobby(){
+  if(me.destroyed)return;
+  lobbyLink=me.connect(LOBBY,{label:'lobby'});
+  lobbyLink.on('data',ids=>ids.forEach(connect));
+  lobbyLink.on('close',retry);
+}
+let retrying;
+function retry(){
+  clearTimeout(retrying);
+  retrying=setTimeout(findLobby,500+Math.random()*1500);
+}
+function hostLobby(){
+  if(lobby&&!lobby.destroyed)return;
+  const members=new Set();
+  lobby=new Peer(LOBBY);
+  lobby.on('open',retry);
+  lobby.on('connection',c=>{
+    c.on('open',()=>{c.send([...members]);members.add(c.peer)});
+    c.on('close',()=>members.delete(c.peer));
+  });
+  lobby.on('error',()=>{lobby.destroy();retry()});
+}
+
+async function join(){
+  if(joined)return;joined=true;
+  startCompass();
+  startLocation();
+  $('status').textContent='Connecting';
+  try{
+    ctx=new AudioContext();ctx.resume();
+    out=ctx.createGain();out.gain.value=$('vol').value/100;
+    const comp=ctx.createDynamicsCompressor();out.connect(comp).connect(ctx.destination);
+    mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    mic.getTracks().forEach(t=>t.enabled=false);
+  }catch(e){joined=false;$('status').textContent='Allow the microphone, then tap Join';return}
+  me=new Peer();
+  me.on('open',()=>{$('ptt').textContent='Talk to all';$('hunt').hidden=role!=='hunter';show();findLobby()});
+  me.on('connection',c=>{if(c.label!=='lobby')wire(c)});
+  me.on('call',call=>{
+    const p=peers.get(call.peer)||{data:{open:false,send(){}}};peers.set(call.peer,p);
+    p.call=call;call.answer(myMic(p));
+    call.on('stream',s=>{if(!p.audio)play(p,s)});
+  });
+  me.on('error',e=>{
+    if(e.type==='peer-unavailable'){if(e.message.includes(LOBBY))hostLobby()}
+    else $('status').textContent='Connection problem. Reload the page';
+  });
+  me.on('disconnected',()=>me.reconnect());
+}
+
+function talk(mode){
+  if(!me||!me.open||talking===mode||(mode&&talking))return;
+  if(mode==='hunters'&&role!=='hunter')return;
+  talking=mode;live=false;
+  ctx.resume();
+  $('ptt').classList.toggle('on',mode==='all');
+  $('hunt').classList.toggle('on',mode==='hunters');
+  if(mode){startSound();setTimeout(()=>{if(talking===mode){live=true;apply()}},380)}
+  else endSound();
+  apply();show();
+}
+function send(m){peers.forEach(p=>p.data.open&&p.data.send(m))}
+const elapsed=()=>timer.ms+(timer.run?Date.now()-timer.at:0);
+const timerMsg=()=>({v:timer.v,by:timer.by,run:timer.run,ms:elapsed()});
+function setTimer(run,ms){
+  timer={v:timer.v+1,by:me?me.id:'',run,ms,at:Date.now()};
+  send(timerMsg());tick();
+}
+function tick(){
+  const t=Math.floor(elapsed()/1000),pad=n=>String(n).padStart(2,'0');
+  $('time').textContent=(t>=3600?Math.floor(t/3600)+':':'')+pad(Math.floor(t/60)%60)+':'+pad(t%60);
+  $('go').textContent=timer.run?'Pause':'Start';
+}
+setInterval(tick,250);
+$('go').onclick=()=>setTimer(!timer.run,elapsed());
+$('reset').onclick=()=>setTimer(false,0);
+$('vol').oninput=e=>{$('vl').textContent=e.target.value+'%';if(out)out.gain.value=e.target.value/100};
+
+function drawDots(){
+  $('dots').innerHTML=[...peers.values()].filter(p=>Number.isFinite(p.head)).map(p=>`<circle cy="-48" r="${p.role==='target'?6:4}" fill="${p.role==='target'?'#ff3b30':'#4fc3f7'}" transform="rotate(${Number(p.head)})"/>`).join('');
+}
+function onTurn(e){
+  let h=e.webkitCompassHeading;
+  if(h===undefined){if(!e.absolute||e.alpha===null)return;h=360-e.alpha}
+  heading=Math.round(h+((screen.orientation&&screen.orientation.angle)||0))%360;
+  $('dial').setAttribute('transform',`rotate(${-heading})`);
+  $('deg').textContent=heading+'°';
+  if(Date.now()-sent>300){sent=Date.now();send({head:heading})}
+}
+function startCompass(){
+  const listen=()=>{addEventListener('deviceorientationabsolute',onTurn);addEventListener('deviceorientation',onTurn)};
+  const D=window.DeviceOrientationEvent;
+  if(D&&D.requestPermission)D.requestPermission().then(x=>x==='granted'&&listen()).catch(()=>{});
+  else listen();
+}
+
+function drawRoles(){
+  const taken=[...peers.values()].some(p=>p.role==='target');
+  $('target').disabled=taken&&role!=='target';
+  $('hunter').setAttribute('aria-pressed',role==='hunter');
+  $('target').setAttribute('aria-pressed',role==='target');
+}
+let myPos=null,locError='';
+// only the target's position is sent, and only to hunters
+function sendPos(){
+  if(role!=='target'||!myPos)return;
+  peers.forEach(p=>p.role==='hunter'&&p.data.open&&p.data.send({pos:myPos}));
+}
+function startLocation(){
+  if(!navigator.geolocation){locError='Location is not supported';return}
+  navigator.geolocation.watchPosition(
+    g=>{const c=g.coords;myPos={lat:c.latitude,lon:c.longitude,acc:c.accuracy,at:Date.now()};locError='';sendPos();showDist()},
+    e=>{locError=e.code===1?'Allow location access, then reload':'Looking for your location';if(e.code===1)myPos=null;showDist()},
+    {enableHighAccuracy:true,maximumAge:2000});
+}
+function showDist(){
+  const el=$('dist');
+  el.hidden=!(me&&me.open&&role==='hunter');
+  if(el.hidden)return;
+  const t=[...peers.values()].find(p=>p.role==='target');
+  const say=(big,small='')=>{el.innerHTML=big+'<small>'+small+'</small>'};
+  if(!t)return say('No target yet');
+  if(!myPos)return say('No distance',locError||'Looking for your location');
+  if(!t.pos)return say('No distance','Waiting for the target’s location');
+  const k=Math.PI/180,a=myPos.lat*k,b=t.pos.lat*k,d=(t.pos.lon-myPos.lon)*k;
+  const m=12742000*Math.asin(Math.sqrt(Math.sin((b-a)/2)**2+Math.cos(a)*Math.cos(b)*Math.sin(d/2)**2));
+  const deg=(Math.atan2(Math.sin(d)*Math.cos(b),Math.cos(a)*Math.sin(b)-Math.sin(a)*Math.cos(b)*Math.cos(d))/k+360)%360;
+  const dir=['north','north-east','east','south-east','south','south-west','west','north-west'][Math.round(deg/45)%8];
+  say((m<1000?Math.round(m)+' m':(m/1000).toFixed(2)+' km')+' '+dir,
+    'Target, give or take '+Math.round(myPos.acc+t.pos.acc)+' m, updated '+Math.round((Date.now()-t.seen)/1000)+' s ago');
+}
+setInterval(()=>{sendPos();showDist()},2000);
+
+function setRole(x){
+  role=x;since=Date.now();
+  $('note').textContent=x==='target'?'You are the target. Hunters get your live location.':'You are a hunter';
+  send({role,since});drawRoles();showDist();
+  if(x==='target'&&talking==='hunters')talk(false);
+  $('hunt').hidden=!(me&&me.open&&x==='hunter');
+}
+$('hunter').onclick=()=>setRole('hunter');
+$('target').onclick=()=>setRole('target');
+
+const b=$('ptt');
+function hold(el,mode){
+  el.addEventListener('pointerdown',e=>{if(!joined)return;el.setPointerCapture(e.pointerId);talk(mode)});
+  ['pointerup','pointercancel','lostpointercapture','keyup'].forEach(n=>el.addEventListener(n,()=>{if(talking===mode)talk(false)}));
+  el.addEventListener('keydown',e=>{if(joined&&(e.key===' '||e.key==='Enter')){e.preventDefault();talk(mode)}});
+  el.addEventListener('contextmenu',e=>e.preventDefault());
+}
+hold(b,'all');hold($('hunt'),'hunters');
+b.addEventListener('click',()=>{if(!joined)join()});
+addEventListener('blur',()=>talk(false));
+addEventListener('hashchange',()=>location.reload());
+$('share').onclick=async()=>{
+  try{await navigator.clipboard.writeText(location.href);$('share').textContent='Link copied'}
+  catch(e){prompt('Copy this link',location.href)}
+};
+</script>
+</body>
+</html>
